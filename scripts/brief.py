@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """脉脉同事圈 · 每日简报
 
 核心判断：**热度 != 值得关注**。
@@ -428,6 +428,27 @@ SECTION_RULES = [
 
 
 # ------------------------------------------------------------------ 时间
+def _iso_dt(value) -> dt.datetime | None:
+    """只解析 ISO 绝对时间（comments.first_seen / posts.posted_at 用这个）。
+
+    与 parse_loose 的区别：**绝不解释相对时间**。
+    「1天前」这类文本是抓取时的快照，会被每天重新解释成"今天"，
+    导致增量信号永久漂移。相对文本一律返回 None。
+    """
+    if not value:
+        return None
+    v = str(value).strip()
+    if len(v) < 16 or v[4] != "-" or v[10] not in ("T", " "):
+        return None
+    try:
+        d = dt.datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    if d.tzinfo is not None:
+        d = d.astimezone().replace(tzinfo=None)
+    return d
+
+
 def parse_loose(value: str | None, now: dt.datetime) -> dt.datetime | None:
     """把 '3小时前' / '昨天 12:30' / '11-12' / '刚刚' 解析成时间。"""
     if not value:
@@ -490,10 +511,17 @@ def gather(conn, start: dt.datetime, end: dt.datetime, now: dt.datetime):
         posts.append(p)
         by_id[p["id"]] = p
 
-    # 窗口内的跟帖：按跟帖自己的时间算，而不是「本次 sync 抓到的时间」
+    # 窗口内的跟帖：用 first_seen（抓取时刻的绝对时间戳）。
+    #
+    # 千万别用 time_str + parse_loose(t, now) —— time_str 是「1天前」「15小时前」
+    # 这类**抓取时的相对快照**，存进库后永不更新。每天用当前 now 重新解释，
+    # 同一批跟帖会天天被算成「今天新增」，回温帖和 +N 评数字就永远不变了
+    # （实测连续 6 天都是 +93/+71/+49/+35，就是这么来的）。
+    # first_seen 是 ISO 绝对时间，不会漂移，才是可信的「首次观测时间」。
     n_win = 0
-    for c in conn.execute("SELECT gid, text, time_str, likes FROM comments").fetchall():
-        ts = parse_loose(c["time_str"], now)
+    for c in conn.execute(
+            "SELECT gid, text, likes, first_seen FROM comments").fetchall():
+        ts = _iso_dt(c["first_seen"])
         if not ts or not (start <= ts < end):
             continue
         p = by_id.get(c["gid"])
