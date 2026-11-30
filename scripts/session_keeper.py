@@ -54,6 +54,9 @@ COOKIE_FILE = os.environ.get("MAIMAI_COOKIE_FILE", os.path.join(ROOT, "cookies.j
 STATE_FILE = os.path.join(DATA, "login_state.json")
 
 CIRCLE_URL = "https://maimai.cn/company/gossip_discuss"
+# 登录落地页：首页有「登录/注册」入口，返回 200；
+# 同事圈页在未登录时是 403 ForbiddenError，没有二维码，根本没法登录。
+HOME_URL = "https://maimai.cn/"
 FEED = "https://maimai.cn/groundhog/gossip/v3/feed"
 
 CHROME_EXE = [
@@ -157,6 +160,12 @@ def open_session(webcid: str, headful: bool = False, wait_ms: int = 6000):
         ctx = p.chromium.launch_persistent_context(PROFILE, user_agent=UA,
                                                    locale="zh-CN", **launch)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        # 续期同样先落首页（200）再跳圈页：直接上圈页若会话恰好过期会吃 403，
+        # 先过首页能让页面 JS 正常建立会话、刷新会话级 cookie。
+        try:
+            page.goto(HOME_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception as exc:  # noqa: BLE001
+            print("  [keeper] 首页加载异常：%s" % str(exc)[:80], file=sys.stderr)
         url = CIRCLE_URL + "?webcid=" + webcid
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
@@ -176,15 +185,19 @@ def open_session(webcid: str, headful: bool = False, wait_ms: int = 6000):
 def cmd_login(webcid: str) -> int:
     """首次登录：打开有头浏览器并保持窗口，人工扫码一次。
 
-    关键：不能用 open_session()（它打开就立刻 ctx.close()），
-    用户根本来不及扫码。这里自己持有 context，边等边轮询 cookie。
+    关键两点（都踩过坑）：
+      1. 不能用 open_session()（它打开就立刻 ctx.close()），用户来不及扫码。
+      2. 落地页必须是**首页**：同事圈页未登录时是 403 ForbiddenError，
+         没有登录入口，用户看到的是「加载失败」白页，无从下手。
+         登录成功后再导航到同事圈页，让页面 JS 换取 access_token。
     """
     from playwright.sync_api import sync_playwright
     import time
 
     os.makedirs(PROFILE, exist_ok=True)
-    print("正在打开浏览器窗口…请在窗口里登录脉脉（扫码或手机号）。")
-    print("登录成功后**不要关窗口**，脚本会自动检测到并保存。\n")
+    print("正在打开浏览器窗口…")
+    print("请点右上角的「登录/注册」，扫码或手机号登录脉脉。")
+    print("登录成功后**不要关窗口**，脚本会自动检测、跳转、保存。\n")
 
     launch = {"headless": False,
               "args": ["--disable-blink-features=AutomationControlled"]}
@@ -196,31 +209,49 @@ def cmd_login(webcid: str) -> int:
         ctx = p.chromium.launch_persistent_context(
             PROFILE, user_agent=UA, locale="zh-CN", **launch)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+        # 落地首页（200，带登录入口），不要直接上同事圈页
         try:
-            page.goto(CIRCLE_URL + "?webcid=" + webcid,
-                      wait_until="domcontentloaded", timeout=45000)
+            page.goto(HOME_URL, wait_until="domcontentloaded", timeout=45000)
+            print("  已打开首页：%s" % page.title())
         except Exception as exc:  # noqa: BLE001
             print("  页面加载异常（可继续手动操作）：%s" % str(exc)[:80])
 
         values, ok, detail = {}, False, ""
+        navigated = False
         # 最多等 5 分钟，每 3 秒看一次内存态 cookie
         for i in range(100):
             values = {c["name"]: c["value"] for c in ctx.cookies()
                       if "maimai" in (c.get("domain") or "")}
+
+            # 登录信号：出现会话级凭证（登录后才有）
+            has_session = any(values.get(k) for k in SESSION_KEYS)
+            if has_session and not navigated:
+                navigated = True
+                print("  检测到登录，正在跳转到同事圈换取令牌…")
+                try:
+                    page.goto(CIRCLE_URL + "?webcid=" + webcid,
+                              wait_until="domcontentloaded", timeout=30000)
+                    page.wait_for_timeout(4000)
+                except Exception as exc:  # noqa: BLE001
+                    print("    跳转异常：%s" % str(exc)[:60])
+
             if all(values.get(k) for k in REQUIRED_KEYS):
                 ok, detail = probe(values, webcid)
                 if ok:
                     break
             if i % 4 == 0:
-                print("  %3ds 等待登录…（当前 %d 条 cookie%s）"
+                print("  %3ds 等待登录…（cookie %d 条，会话凭证 %s%s）"
                       % (i * 3, len(values),
+                         "有" if has_session else "无",
                          "，%s" % detail if detail else ""))
             time.sleep(3)
 
         ctx.close()
 
     if not ok:
-        print("\n未检测到有效登录态（或窗口被提前关闭）。请重新运行 --login。")
+        print("\n未检测到可用登录态（%s）。" % (detail or "窗口可能被提前关闭"))
+        print("诊断：拿到 %d 条 cookie，键 = %s" % (len(values), ",".join(values)))
         return 2
 
     save_cookies(values)

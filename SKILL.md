@@ -359,6 +359,18 @@ python scripts/session_keeper.py --login      # 弹浏览器，扫码一次
 python scripts/session_keeper.py --status     # 看健康状态
 ```
 
+**登录落地页必须是首页 `https://maimai.cn/`，不能是同事圈页。**
+实测四个页面：首页 200 且带「登录/注册」入口；
+`/web/feed`、`/account/login` 都是 404；
+同事圈页未登录时返回 **403 ForbiddenError**（只有「加载失败」白页，
+没有二维码也没有登录框，用户根本无从下手）。
+`cmd_login` 的做法是：先落首页 → 轮询到会话级凭证 session/csrftoken
+→ 自动跳同事圈页让页面 JS 换取 access_token → 验证 → 保存。
+
+另外专用 profile 里若残留上次异常退出的 LOCK 文件或半截 cookie，
+会干扰下次启动（窗口起不来或复用脏会话）——排查「窗口不对」时，
+先删掉整个 `browser-profile/` 让它重建，比逐项清理快得多。
+
 之后由 `run_daily.py` 和一个**独立于本 skill 运行时的系统级定时任务**
 每 12 小时调用 `--check` 自动续期。系统级调度很重要：
 如果只挂在某个 Agent 的会话定时任务上，那个 Agent 一重启，
