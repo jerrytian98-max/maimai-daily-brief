@@ -897,7 +897,7 @@ def main() -> int:
     ap.add_argument("--hours", type=float, default=24)
     ap.add_argument("--date", default=None, help="自然日：today / yesterday / 2026-11-15")
     ap.add_argument("--top", type=int, default=6)
-    ap.add_argument("--webcid", default="167PEUToR")
+    ap.add_argument("--webcid", default=None, help="同事圈 id；不传则用 config.json")
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--full", action="store_true", help="详细版（默认是精简版 1 屏）")

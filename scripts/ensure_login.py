@@ -53,7 +53,6 @@ FEED = "https://maimai.cn/groundhog/gossip/v3/feed"
 CHROME_USER_DATA = os.path.join(os.environ.get("LOCALAPPDATA", ""),
                                 "Google", "Chrome", "User Data")
 CHROME_EXE_CANDIDATES = [
-    r"D:\Installation\Google\Chrome\Application\chrome.exe",
     os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome",
                  "Application", "chrome.exe"),
 ]
